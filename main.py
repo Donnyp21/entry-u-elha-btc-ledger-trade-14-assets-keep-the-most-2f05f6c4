@@ -10,7 +10,7 @@
 # The idea, in one paragraph: the score is final BTC times (1 - worst drawdown), so
 # drawdown control is worth as much as return. The bot only holds an asset while its
 # price trends up (fast average above slow average and the close above the slow
-# average), sizes each entry at 35% of total holdings, holds at most two assets at
+# average), sizes each entry at 50% of total holdings, holds at most two assets at
 # once, exits an asset as soon as its close falls back under its slow average, and
 # runs an equity brake: if total holdings fall more than 7% under their peak it
 # sells everything and stays flat until the equity recovers or a full day passes.
@@ -27,12 +27,13 @@ import sys
 STEP_MS = 15 * 60_000
 FEE_NUM, FEE_DEN = 9970, 10000  # a fill keeps 99.7% (0.3% fee)
 
-FAST_N = 8        # fast average: 8 closes = 2 hours
-SLOW_N = 32       # slow average: 32 closes = 8 hours
+FAST_N = 12       # fast average: 12 closes = 3 hours
+SLOW_N = 48       # slow average: 48 closes = 12 hours
 MOM_N = 12        # momentum lookback: 12 closes = 3 hours
-BUY_PCT = 35      # each entry spends 35% of total holdings
+MOM_MIN_NUM, MOM_MIN_DEN = 1006, 1000  # entry needs momentum of at least +0.6%
+BUY_PCT = 50      # each entry spends 50% of total holdings
 MAX_POSITIONS = 2
-COOLDOWN = 4      # candles after an exit before the same asset may re-enter
+COOLDOWN = 8      # candles after an exit before the same asset may re-enter
 BRAKE_DD_PCT = 7  # equity brake trips at a 7% drawdown from the peak
 BRAKE_RECOVER_PCT = 2  # brake releases when equity is back within 2% of the peak
 BRAKE_MAX_LINES = 96   # ... or after 96 lines (about a day of steps) regardless
@@ -126,7 +127,11 @@ class Book:
         slow = sum(a.closes[-SLOW_N:])
         # fast average above slow average, compared without floats:
         trend_up = fast * SLOW_N > slow * FAST_N and close * SLOW_N > slow
-        trend_broken = close * SLOW_N < slow
+        # The trend counts as broken on a fast/slow cross down, or on a hard
+        # stop 1% under the slow average — a shallow dip through the average
+        # alone no longer throws the position out (v1 exited there and the
+        # practice window's chop taxed it 42 trades of fees).
+        trend_broken = fast * SLOW_N < slow * FAST_N or close * SLOW_N * 100 < slow * 99
 
         if a.qty > 0:
             if self.brake or trend_broken:
@@ -141,7 +146,7 @@ class Book:
         held = sum(1 for x in self.assets.values() if x.qty > 0)
         if held >= MAX_POSITIONS:
             return HOLD
-        mom_up = close > a.closes[-MOM_N - 1]
+        mom_up = close * MOM_MIN_DEN >= a.closes[-MOM_N - 1] * MOM_MIN_NUM
         if trend_up and mom_up:
             spend = e * BUY_PCT // 100
             if spend > 0 and spend <= self.btc:
